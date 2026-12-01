@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>면접 연습</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e1dc; --accent:#c4552d; --ok:#2f7d4f; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 80px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  h2 { font-size:18px; margin:0 0 12px; }
+  label { display:block; font-size:14px; color:var(--muted); margin-bottom:6px; }
+  input[type=password], textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
+  textarea { min-height:160px; resize:vertical; }
+  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--ink); background:var(--ink); color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--ink); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .muted { color:var(--muted); font-size:14px; }
+  .err { color:var(--bad); font-size:14px; }
+  .q { border-top:1px solid var(--line); padding:12px 0; }
+  .q:first-child { border-top:0; }
+  .q p { margin:0 0 8px; }
+  .badge { font-size:13px; padding:2px 8px; border-radius:99px; background:var(--bg); color:var(--muted); }
+  .badge.bad { background:#fbe9e7; color:var(--bad); }
+  .blank { padding:2px 6px; border:0; border-bottom:2px solid var(--accent); font:inherit; background:#fff6f1; }
+  .blank.ok { border-color:var(--ok); background:#e6f2ea; color:var(--ok); }
+  .blank.bad { border-color:var(--bad); background:#fbe9e7; color:var(--bad); }
+  .answer { white-space:pre-wrap; line-height:2.2; }
+  .score { font-size:32px; font-weight:700; color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>면접 연습</h1>
+  <p class="sub">내 자소서·포트폴리오로 질문을 받고, 직접 답하거나 빈칸을 채워 보세요.</p>
+
+  <section>
+    <h2>1. API 키</h2>
+    <label for="key">Claude API 키 (이 브라우저에만 저장돼요)</label>
+    <div class="row"><input id="key" type="password" placeholder="sk-ant-..." style="flex:1"><button id="saveKey" class="ghost">저장</button></div>
+    <p class="muted" id="keyStatus"></p>
+  </section>
+
+  <section>
+    <h2>2. 자료 올리고 질문 만들기</h2>
+    <label for="resume">자소서 엑셀 파일 (여러 개 선택 가능)</label>
+    <input id="resume" type="file" accept=".xlsx,.xls,.csv" multiple>
+    <label for="portfolio" style="margin-top:12px">포트폴리오 엑셀 파일 (여러 개 선택 가능)</label>
+    <input id="portfolio" type="file" accept=".xlsx,.xls,.csv" multiple>
+    <div class="row" style="margin-top:12px"><button id="gen">질문 10개 만들기</button><span id="genStatus" class="muted"></span></div>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2>3. 질문 목록</h2>
+      <label class="row" style="margin:0"><input type="checkbox" id="onlyWrong"> 다시 풀 것만</label>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <section id="practice" hidden></section>
+
+  <p><button class="ghost" id="reset">기록 전체 삭제</button></p>
+</main>
+
+<script type="module">
+import Anthropic from "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.8.0/+esm";
+import * as XLSX from "https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs";
+
+const $ = (id) => document.getElementById(id);
+const STORE = "interview-practice-v1";
+const KEY_STORE = "interview-practice-key";
+const PASS = 7; // 주관식 점수가 이보다 낮으면 "다시 풀 것"
+
+// ---------- 저장 ----------
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || { questions: [] }; }
+  catch { return { questions: [] }; }
+}
+let data = load();
+function save() { localStorage.setItem(STORE, JSON.stringify(data)); renderList(); }
+
+// ---------- 작은 도우미 ----------
+function h(tag, props = {}, ...kids) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...kids.flat().filter((k) => k != null));
+  return el;
+}
+const norm = (s) => s.replace(/\s+/g, "").toLowerCase();
+
+// 답변을 일반 글과 {k: 키워드} 조각으로 나눈다. 키워드마다 처음 나온 곳 하나만, 겹치지 않게.
+function splitBlanks(text, keywords) {
+  const hits = [];
+  for (const k of [...new Set(keywords)].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    let i = text.indexOf(k);
+    while (i !== -1 && hits.some((x) => i < x.end && i + k.length > x.start)) i = text.indexOf(k, i + 1);
+    if (i !== -1) hits.push({ start: i, end: i + k.length, k });
+  }
+  hits.sort((a, b) => a.start - b.start);
+  const out = [];
+  let pos = 0;
+  for (const x of hits) {
+    if (x.start > pos) out.push(text.slice(pos, x.start));
+    out.push({ k: x.k });
+    pos = x.end;
+  }
+  if (pos < text.length) out.push(text.slice(pos));
+  return out;
+}
+console.assert(
+  JSON.stringify(splitBlanks("매출 30% 증가를 React로 달성", ["30%", "React", "없음", "30% 증가"])) ===
+  JSON.stringify(["매출 ", { k: "30% 증가" }, "를 ", { k: "React" }, "로 달성"]),
+  "splitBlanks self-check failed"
+);
+
+// ---------- Claude API ----------
+async function ask(system, user, schema) {
+  const apiKey = $("key").value.trim();
+  if (!apiKey) throw new Error("먼저 API 키를 입력해 주세요.");
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+  let res;
+  try {
+    res = await client.beta.messages.create({
+      model: "claude-sonnet-5-5",
+      max_tokens: 16000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "medium", format: { type: "json_schema", schema } },
+      system,
+      messages: [{ role: "user", content: user }],
+    });
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) throw new Error("API 키가 올바르지 않아요.");
+    if (e instanceof Anthropic.RateLimitError) throw new Error("요청이 너무 많아요. 잠시 후 다시 해 주세요.");
+    if (e instanceof Anthropic.APIError) throw new Error(`API 오류 (${e.status ?? "연결 실패"}): ${e.message}`);
+    throw e;
+  }
+  if (res.stop_reason === "refusal") throw new Error("AI가 이 요청을 처리하지 않았어요.");
+  if (res.stop_reason === "max_tokens") throw new Error("응답이 너무 길어 잘렸어요. 다시 시도해 주세요.");
+  return JSON.parse(res.content.find((b) => b.type === "text").text);
+}
+
+const GEN_SYSTEM = `너는 면접관이다. 지원자의 자기소개서와 포트폴리오(엑셀에서 뽑은 CSV 텍스트)를 읽고, 지원자의 경험을 검증하는 면접 질문 10개를 만든다.
+- 이 연습은 어느 회사 면접에도 쓰이므로, 특정 회사나 직무를 전제로 한 질문은 하나도 만들지 않는다. 금지 예: "우리 회사(당사)에 지원한 이유", "이 직무를 선택한 이유", "입사 후 포부", "우리 회사에 대해 아는 것".
+- 자기소개서에 지원동기·입사 후 포부 같은 문항이 있어도 그 문항은 질문 재료로 쓰지 않는다.
+- 모든 질문은 자료 속 지원자의 경험에서 나온다: 프로젝트와 맡은 역할, 성과와 수치, 쓴 기술과 선택 이유, 그리고 그 경험 속 협업·갈등·실패·배운 점.
+- answer는 지원자 입장에서 1인칭으로 쓴 모범답안이다. 자료에 있는 사실만 쓰고 없는 경험은 지어내지 않으며, 특정 회사 이름이나 회사에 대한 언급은 넣지 않는다. 1분 안에 말할 수 있는 300~500자로 쓴다.
+- keywords는 answer에서 꼭 기억해야 할 핵심어 3~5개다(수치, 프로젝트명, 기술명, 역할 등). answer에 적힌 그대로의 문자열이어야 한다.`;
+const GEN_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["questions"],
+  properties: { questions: { type: "array", items: {
+    type: "object", additionalProperties: false, required: ["question", "answer", "keywords"],
+    properties: { question: { type: "string" }, answer: { type: "string" }, keywords: { type: "array", items: { type: "string" } } },
+  } } },
+};
+
+// AI가 지시를 어기고 회사 질문을 만들었을 때 걸러내는 안전장치.
+// shortcut: 단어로만 판단해서 "이 프로젝트에 지원한 이유"처럼 회사와 무관한 질문도 걸릴 수 있음. 자주 걸리면 패턴을 좁힐 것.
+const COMPANY_Q = /우리 ?회사|저희 ?회사|당사|귀사|지원 ?동기|지원(한|하신|하게 된) ?(이유|계기)|입사 ?후|입사하(면|신다면|게 된다면)|이 직무/;
+console.assert(COMPANY_Q.test("우리 회사와 이 직무에 지원한 이유는 무엇인가요?") && !COMPANY_Q.test("쇼핑몰 프로젝트에서 React를 고른 이유는?"), "COMPANY_Q self-check failed");
+
+const GRADE_SYSTEM =`너는 한국 기업의 면접관이다. 면접 질문, 지원자의 자료로 만든 모범답안, 지원자의 실제 답변을 받는다.
+실제 답변을 0~10점 정수로 평가한다(10점은 바로 합격권). good에는 잘한 점, improve에는 구체적으로 보완할 점을 각각 2~3문장으로 쓴다.
+모범답안과 표현이 같을 필요는 없다. 질문 의도에 맞는 구체적인 근거와 논리적인 구조를 갖췄는지를 본다.`;
+const GRADE_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["score", "good", "improve"],
+  properties: { score: { type: "integer" }, good: { type: "string" }, improve: { type: "string" } },
+};
+
+// ---------- 1. API 키 ----------
+$("key").value = localStorage.getItem(KEY_STORE) || "";
+$("saveKey").onclick = () => {
+  localStorage.setItem(KEY_STORE, $("key").value.trim());
+  $("keyStatus").textContent = "저장했어요.";
+};
+
+// ---------- 2. 질문 만들기 ----------
+function genStatus(msg, isErr) {
+  $("genStatus").textContent = msg;
+  $("genStatus").className = isErr ? "err" : "muted";
+}
+$("gen").onclick = async () => {
+  const files = [
+    ...[...$("resume").files].map((f) => ["자소서", f]),
+    ...[...$("portfolio").files].map((f) => ["포트폴리오", f]),
+  ];
+  if (!files.length) return genStatus("자소서나 포트폴리오 파일을 먼저 골라 주세요.", true);
+  $("gen").disabled = true;
+  try {
+    genStatus("파일 읽는 중...");
+    const docs = [];
+    for (const [kind, f] of files) {
+      const wb = XLSX.read(await f.arrayBuffer());
+      for (const name of wb.SheetNames) docs.push(`## [${kind}] ${f.name} / ${name}\n${XLSX.utils.sheet_to_csv(wb.Sheets[name])}`);
+    }
+    genStatus("AI가 질문을 만드는 중이에요. 1~2분 걸릴 수 있어요...");
+    const { questions: raw } = await ask(GEN_SYSTEM,
+      docs.join("\n\n") + "\n\n---\n위 자료 속 내 경험에 대한 질문만 만들어 줘. 지원동기·입사 후 포부 등 회사나 직무에 관한 질문은 빼 줘.",
+      GEN_SCHEMA);
+    const questions = raw.filter((q) => !COMPANY_Q.test(q.question));
+    data.questions.push(...questions.map((q) => ({
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+      question: q.question,
+      answer: q.answer,
+      keywords: q.keywords.filter((k) => k && q.answer.includes(k)),
+      history: [],
+    })));
+    save();
+    const dropped = raw.length - questions.length;
+    genStatus(`질문 ${questions.length}개를 추가했어요.` + (dropped ? ` (회사 관련 질문 ${dropped}개는 뺐어요)` : ""));
+  } catch (e) {
+    genStatus(e.message, true);
+  }
+  $("gen").disabled = false;
+};
+
+// ---------- 3. 질문 목록 ----------
+function needsReview(q) {
+  const last = q.history.at(-1);
+  if (!last) return false;
+  return last.mode === "essay" ? last.score < PASS : last.correct < last.total;
+}
+function badges(q) {
+  const essays = q.history.filter((x) => x.mode === "essay").map((x) => x.score);
+  const blank = q.history.filter((x) => x.mode === "blank").at(-1);
+  const out = [];
+  if (essays.length) out.push(h("span", { className: "badge", textContent: `주관식 ${essays.join("→")}점` }));
+  if (blank) out.push(h("span", { className: "badge", textContent: `빈칸 ${blank.correct}/${blank.total}` }));
+  if (!out.length) out.push(h("span", { className: "badge", textContent: "안 풀어봄" }));
+  if (needsReview(q)) out.push(h("span", { className: "badge bad", textContent: "다시 풀기" }));
+  return out;
+}
+function renderList() {
+  const only = $("onlyWrong").checked;
+  const qs = data.questions.filter((q) => !only || needsReview(q));
+  $("list").replaceChildren(...(qs.length
+    ? qs.map((q) => h("div", { className: "q" },
+        h("p", { textContent: q.question }),
+        h("div", { className: "row" },
+          badges(q),
+          h("button", { className: "ghost", textContent: "주관식", onclick: () => openEssay(q) }),
+          h("button", { className: "ghost", textContent: "빈칸", onclick: () => openBlank(q) }))))
+    : [h("p", { className: "muted", textContent: only ? "다시 풀 질문이 없어요." : "아직 질문이 없어요. 위에서 엑셀 파일을 올려 주세요." })]));
+}
+$("onlyWrong").onchange = renderList;
+
+// ---------- 연습 ----------
+function openPanel(q, title, ...kids) {
+  const p = $("practice");
+  p.hidden = false;
+  p.replaceChildren(h("h2", { textContent: title }), h("p", { textContent: q.question, style: "font-weight:600" }), ...kids);
+  p.scrollIntoView({ behavior: "smooth" });
+}
+
+function openEssay(q) {
+  const ta = h("textarea", { placeholder: "실제 면접처럼 답해 보세요." });
+  const out = h("div");
+  const btn = h("button", { textContent: "제출하고 피드백 받기" });
+  btn.onclick = async () => {
+    if (!ta.value.trim()) return;
+    btn.disabled = true;
+    out.replaceChildren(h("p", { className: "muted", textContent: "AI가 평가하는 중..." }));
+    try {
+      const r = await ask(GRADE_SYSTEM, `질문: ${q.question}\n\n모범답안: ${q.answer}\n\n지원자 답변: ${ta.value}`, GRADE_SCHEMA);
+      const score = Math.max(0, Math.min(10, Math.round(r.score)));
+      q.history.push({ mode: "essay", score, answer: ta.value, good: r.good, improve: r.improve, at: Date.now() });
+      save();
+      out.replaceChildren(
+        h("p", {}, h("span", { className: "score", textContent: String(score) }), " / 10"),
+        h("p", {}, h("b", { textContent: "잘한 점 " }), r.good),
+        h("p", {}, h("b", { textContent: "보완할 점 " }), r.improve),
+        h("details", {}, h("summary", { textContent: "모범답안 보기" }), h("p", { className: "answer", textContent: q.answer })));
+    } catch (e) {
+      out.replaceChildren(h("p", { className: "err", textContent: e.message }));
+    }
+    btn.disabled = false;
+  };
+  openPanel(q, "주관식", ta, h("div", { className: "row", style: "margin-top:8px" }, btn), out);
+}
+
+function openBlank(q) {
+  const inputs = [];
+  const body = h("p", { className: "answer" }, splitBlanks(q.answer, q.keywords).map((part) => {
+    if (typeof part === "string") return part;
+    const inp = h("input", { className: "blank", size: part.k.length * 2 + 2, ariaLabel: "빈칸" });
+    inp.dataset.k = part.k;
+    inputs.push(inp);
+    return inp;
+  }));
+  if (!inputs.length) return openPanel(q, "빈칸 채우기", h("p", { className: "muted", textContent: "이 답변에는 가릴 키워드가 없어요." }));
+  const out = h("p");
+  const btn = h("button", { textContent: "채점" });
+  btn.onclick = () => {
+    const wrong = [];
+    for (const inp of inputs) {
+      const ok = norm(inp.value) === norm(inp.dataset.k);
+      if (!ok) { wrong.push(inp.dataset.k); inp.value = inp.dataset.k; }
+      inp.className = "blank " + (ok ? "ok" : "bad");
+      inp.disabled = true;
+    }
+    const correct = inputs.length - wrong.length;
+    q.history.push({ mode: "blank", correct, total: inputs.length, wrong, at: Date.now() });
+    save();
+    out.textContent = `${correct} / ${inputs.length} 정답` + (wrong.length ? " (빨간 칸에 정답을 채워 뒀어요)" : "");
+    btn.disabled = true;
+  };
+  openPanel(q, "빈칸 채우기", body,
+    h("div", { className: "row" }, btn, h("button", { className: "ghost", textContent: "다시 풀기", onclick: () => openBlank(q) })), out);
+}
+
+// ---------- 초기화 ----------
+$("reset").onclick = () => {
+  if (!confirm("질문과 기록을 모두 지울까요? 되돌릴 수 없어요.")) return;
+  data = { questions: [] };
+  save();
+  $("practice").hidden = true;
+};
+
+renderList();
+</script>
+</body>
+</html>
