@@ -70,7 +70,7 @@
     <input id="resume" type="file" accept=".xlsx,.xls,.csv" multiple>
     <label for="portfolio" style="margin-top:12px">포트폴리오 엑셀 파일 (여러 개 선택 가능)</label>
     <input id="portfolio" type="file" accept=".xlsx,.xls,.csv" multiple>
-    <div class="row" style="margin-top:12px"><button id="gen">질문 5개 만들기</button><span id="genStatus" class="muted"></span></div>
+    <div class="row" style="margin-top:12px"><button id="gen">새 질문 5개 받기</button><span id="genStatus" class="muted"></span></div>
   </section>
 
   <section>
@@ -229,6 +229,8 @@ $("gen").onclick = async () => {
     ...[...$("portfolio").files].map((f) => ["포트폴리오", f]),
   ];
   if (!files.length) return genStatus("자소서나 포트폴리오 파일을 먼저 골라 주세요.", true);
+  const left = data.questions.filter((q) => !q.history.length).length;
+  if (left && !confirm(`아직 안 푼 질문이 ${left}개 있어요. 지금 질문을 지우고 새 질문 5개를 받을까요?`)) return;
   $("gen").disabled = true;
   try {
     genStatus("파일 읽는 중...");
@@ -242,16 +244,18 @@ $("gen").onclick = async () => {
       docs.join("\n\n") + "\n\n---\n위 자료 속 내 경험에 대한 질문만 만들어 줘. 지원동기·입사 후 포부 등 회사나 직무에 관한 질문은 빼 줘.",
       GEN_SCHEMA);
     const questions = raw.filter((q) => !COMPANY_Q.test(q.question)).slice(0, 5);
-    data.questions.push(...questions.map((q) => ({
+    // replace only after a successful reply, so a failed call keeps the current questions
+    data.questions = questions.map((q) => ({
       id: Date.now().toString(36) + Math.random().toString(36).slice(2),
       question: q.question,
       answer: q.answer,
       keywords: q.keywords.filter((k) => k && q.answer.includes(k)),
       history: [],
-    })));
+    }));
+    $("practice").hidden = true;
     save();
     const dropped = raw.filter((q) => COMPANY_Q.test(q.question)).length;
-    genStatus(`질문 ${questions.length}개를 추가했어요.` + (dropped ? ` (회사 관련 질문 ${dropped}개는 뺐어요)` : ""));
+    genStatus(`새 질문 ${questions.length}개로 바꿨어요.` + (dropped ? ` (회사 관련 질문 ${dropped}개는 뺐어요)` : ""));
   } catch (e) {
     genStatus(e.message, true);
   }
