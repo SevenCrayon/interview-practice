@@ -5,7 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>면접 연습</title>
 <style>
-  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e1dc; --accent:#c4552d; --ok:#2f7d4f; --bad:#b3261e; }
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e1dc; --accent:#c4552d; --ok:#2f7d4f; --bad:#b3261e; --btn:#1d1d1f; --btnText:#fff; --field:#fff; }
+  [data-theme=ocean] { --bg:#eef4f8; --ink:#16324a; --muted:#5b6e7e; --line:#d6e2ea; --accent:#1f6fb2; --btn:#1f6fb2; }
+  [data-theme=forest] { --bg:#f1f5ef; --ink:#1f3326; --muted:#5f6f63; --line:#dbe5d6; --accent:#3d7a3a; --btn:#3d7a3a; }
+  [data-theme=lavender] { --bg:#f5f3fa; --ink:#2a2340; --muted:#6c6680; --line:#e2ddef; --accent:#6b4fbf; --btn:#6b4fbf; }
+  [data-theme=dark] { --bg:#17181b; --card:#222428; --ink:#ececee; --muted:#a0a0a8; --line:#3a3c42; --accent:#ff8a5c; --ok:#6fcf8f; --bad:#ff7b72; --btn:#ececee; --btnText:#17181b; --field:#1b1c20; color-scheme:dark; }
+  .themes { display:flex; gap:6px; align-items:center; }
+  .themes button { width:26px; height:26px; padding:0; border-radius:50%; border:2px solid var(--line); }
+  .themes button[aria-pressed=true] { outline:2px solid var(--ink); outline-offset:2px; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
   main { max-width:760px; margin:0 auto; padding:24px 16px 80px; }
@@ -14,10 +21,10 @@
   section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
   h2 { font-size:18px; margin:0 0 12px; }
   label { display:block; font-size:14px; color:var(--muted); margin-bottom:6px; }
-  input[type=password], textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
+  input[type=password], textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:var(--field); color:var(--ink); }
   textarea { min-height:160px; resize:vertical; }
-  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--ink); background:var(--ink); color:#fff; cursor:pointer; }
-  button.ghost { background:transparent; color:var(--ink); }
+  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--btn); background:var(--btn); color:var(--btnText); cursor:pointer; }
+  button.ghost { background:transparent; color:var(--btn); }
   button:disabled { opacity:.5; cursor:default; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .muted { color:var(--muted); font-size:14px; }
@@ -27,17 +34,28 @@
   .q p { margin:0 0 8px; }
   .badge { font-size:13px; padding:2px 8px; border-radius:99px; background:var(--bg); color:var(--muted); }
   .badge.bad { background:#fbe9e7; color:var(--bad); }
-  .blank { padding:2px 6px; border:0; border-bottom:2px solid var(--accent); font:inherit; background:#fff6f1; }
+  .blank { padding:2px 6px; border:0; border-bottom:2px solid var(--accent); font:inherit; background:var(--field); color:var(--ink); }
   .blank.ok { border-color:var(--ok); background:#e6f2ea; color:var(--ok); }
   .blank.bad { border-color:var(--bad); background:#fbe9e7; color:var(--bad); }
   .answer { white-space:pre-wrap; line-height:2.2; }
   .score { font-size:32px; font-weight:700; color:var(--accent); }
 </style>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("interview-practice-theme") || ""; } catch {}</script>
 </head>
 <body>
 <main>
-  <h1>면접 연습</h1>
-  <p class="sub">내 자소서·포트폴리오로 질문을 받고, 직접 답하거나 빈칸을 채워 보세요.</p>
+  <div class="row" style="justify-content:space-between">
+    <h1>면접 연습</h1>
+    <div class="themes" id="themes" role="group" aria-label="색상 테마">
+      <span class="muted">색상</span>
+      <button data-t="" title="기본" aria-label="기본" style="background:#c4552d"></button>
+      <button data-t="ocean" title="바다" aria-label="바다" style="background:#1f6fb2"></button>
+      <button data-t="forest" title="숲" aria-label="숲" style="background:#3d7a3a"></button>
+      <button data-t="lavender" title="라벤더" aria-label="라벤더" style="background:#6b4fbf"></button>
+      <button data-t="dark" title="다크" aria-label="다크" style="background:#17181b"></button>
+    </div>
+  </div>
+  <p class="sub">내 자소서·포트폴리오로 질문을 받고, 직접 답하거나 빈칸을 채워 보세요.<br><span class="muted" id="modelInfo"></span></p>
 
   <section>
     <h2>1. API 키</h2>
@@ -118,7 +136,26 @@ console.assert(
   "splitBlanks self-check failed"
 );
 
+// ---------- Theme ----------
+const THEME_STORE = "interview-practice-theme";
+function paintThemes() {
+  for (const b of $("themes").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.t === (document.documentElement.dataset.theme || "")));
+}
+$("themes").onclick = (e) => {
+  const t = e.target.closest("button")?.dataset.t;
+  if (t === undefined) return;
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem(THEME_STORE, t); } catch {}
+  paintThemes();
+};
+paintThemes();
+
 // ---------- Claude API ----------
+const MODEL = "claude-sonnet-5-5";
+const modelName = (id) => id.replace(/^claude-(\w+)-(\d+)-(\d+).*$/, (_, f, a, b) => `Claude ${f[0].toUpperCase() + f.slice(1)} ${a}.${b}`);
+console.assert(modelName("claude-opus-5-5") === "Claude Opus 5.5", "modelName self-check failed");
+$("modelInfo").textContent = `사용 중인 AI 모델: ${modelName(MODEL)}`;
+
 async function ask(system, user, schema) {
   const apiKey = $("key").value.trim();
   if (!apiKey) throw new Error("먼저 API 키를 입력해 주세요.");
@@ -126,7 +163,7 @@ async function ask(system, user, schema) {
   let res;
   try {
     res = await client.beta.messages.create({
-      model: "claude-sonnet-5-5",
+      model: MODEL,
       max_tokens: 16000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
@@ -140,6 +177,8 @@ async function ask(system, user, schema) {
     if (e instanceof Anthropic.APIError) throw new Error(`API 오류 (${e.status ?? "연결 실패"}): ${e.message}`);
     throw e;
   }
+  // fallbacks may answer with another model; show which one actually replied
+  if (res.model && !res.model.startsWith(MODEL)) $("modelInfo").textContent = `사용 중인 AI 모델: ${modelName(MODEL)} (방금 응답은 ${modelName(res.model)})`;
   if (res.stop_reason === "refusal") throw new Error("AI가 이 요청을 처리하지 않았어요.");
   if (res.stop_reason === "max_tokens") throw new Error("응답이 너무 길어 잘렸어요. 다시 시도해 주세요.");
   return JSON.parse(res.content.find((b) => b.type === "text").text);
